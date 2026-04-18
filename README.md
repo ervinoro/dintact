@@ -13,7 +13,7 @@ It assumes that you have a hot version of a file archive (on your pc maybe), and
 
 ## Requirements
 
-Depends on Python 3.8+ and some pip libraries.
+Depends on Python 3.14+ and some pip libraries.
 
 `pip install -r requirements.txt`
 
@@ -26,10 +26,6 @@ The entire index must fit in memory, but files are read chunk-by-chunk.
 --- or ---
 
 `dintact sync <hot_directory> <cold_directory>`
-
-### Ignored files
-
-dintact respects any `.gitignore` files it finds, and does **not** back up files matched by these.
 
 ### Testing
 
