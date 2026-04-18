@@ -4,8 +4,8 @@ from io import StringIO
 from pathlib import Path
 from unittest import TestCase, main
 
-from utils import (cp, hash_compare_files, hash_file, hash_tree, rm, slurp,
-                   yesno)
+from utils import (Entry, cp, hash_compare_files, hash_file, hash_tree,
+                   list_dir, rm, slurp, walk, yesno)
 
 
 class TestSlurp(TestCase):
@@ -91,6 +91,83 @@ class TestHashTree(TestCase):
     def test_unknown(self):
         with self.assertRaises(Exception):
             hash_tree(Path('asdf_path'), mock.MagicMock())
+
+
+class TestListDir(TestCase):
+    def test_empty_dir(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.assertEqual([], list(list_dir(Path(tmpdir))))
+
+    def test_files_and_dirs(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / 'a.txt').write_bytes(b'hello')
+            (tmp / 'b.txt').write_bytes(b'bye!')
+            (tmp / 'sub').mkdir()
+            entries = sorted(list_dir(tmp), key=lambda e: e.path.name)
+            self.assertEqual(3, len(entries))
+
+            a, b, sub = entries
+            self.assertTrue(a.is_file)
+            self.assertFalse(a.is_dir)
+            self.assertEqual(5, a.size)
+
+            self.assertTrue(b.is_file)
+            self.assertEqual(4, b.size)
+
+            self.assertTrue(sub.is_dir)
+            self.assertFalse(sub.is_file)
+            self.assertEqual(0, sub.size)
+
+    def test_entries_are_instances_of_entry(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / 'x').write_bytes(b'')
+            entries = list(list_dir(Path(tmpdir)))
+            self.assertIsInstance(entries[0], Entry)
+
+
+class TestWalk(TestCase):
+    def test_empty_dir(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.assertEqual([], list(walk(Path(tmpdir))))
+
+    def test_nested_files(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / 'a.txt').write_bytes(b'a')
+            (tmp / 'sub').mkdir()
+            (tmp / 'sub' / 'b.txt').write_bytes(b'bb')
+            (tmp / 'sub' / 'deep').mkdir()
+            (tmp / 'sub' / 'deep' / 'c.txt').write_bytes(b'ccc')
+            files = sorted(walk(tmp), key=lambda e: e.path.name)
+            self.assertEqual(['a.txt', 'b.txt', 'c.txt'], [e.path.name for e in files])
+            self.assertEqual([1, 2, 3], [e.size for e in files])
+            for e in files:
+                self.assertTrue(e.is_file)
+
+    def test_single_file_as_root(self):
+        # Supports walk(file) for callers like cp(file, ...) and hash_tree(file).
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / 'a.txt').write_bytes(b'hello')
+            entries = list(walk(tmp / 'a.txt'))
+            self.assertEqual(1, len(entries))
+            self.assertTrue(entries[0].is_file)
+            self.assertEqual(5, entries[0].size)
+
+    def test_broken_symlink_is_skipped(self):
+        # Pre-refactor walk raised ValueError on broken symlinks; new walk
+        # skips them (matches os.walk's default). Symlink creation on Windows
+        # requires privilege — skip if it does.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / 'real.txt').write_bytes(b'x')
+            try:
+                (tmp / 'dangling').symlink_to(tmp / 'nope')
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation not permitted on this platform")
+            names = sorted(e.path.name for e in walk(tmp))
+            self.assertEqual(['real.txt'], names)
 
 
 class TestCp(TestCase):

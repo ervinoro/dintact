@@ -26,7 +26,7 @@ def check(args: argparse.Namespace) -> None:
 
     :param args: must have attr cold_dir: str
     """
-    cold_dir = Path(args.cold_dir)
+    cold_dir = Path(args.cold_dir).absolute()
     assert cold_dir.is_dir(), "cold_dir not found!"
     index = Index(cold_dir)
     fail_count = 0
@@ -40,8 +40,8 @@ def check(args: argparse.Namespace) -> None:
                 print(f"Verification failed: '{p}'.", file=sys.stderr)
                 fail_count += 1
         # Secondly, check that the index is complete
-        for file in walk(cold_dir):
-            rel_path: PurePath = file.relative_to(cold_dir)
+        for entry in walk(cold_dir):
+            rel_path: PurePath = entry.path.relative_to(cold_dir)
             if rel_path == PurePath(Index.FILENAME):
                 continue
             if rel_path not in index:
@@ -102,7 +102,7 @@ def _compare_dirs(path: PurePath, cold_index: Index, hot_dir: Path, cold_dir: Pa
     for cold_child in cold_children.difference(hot_children):
         if cold_child not in cold_index:
             changes.append(Appeared(cold_child))
-            pbar.update(sum(file.stat().st_size for file in walk(cold_dir / cold_child)))
+            pbar.update(sum(e.size for e in walk(cold_dir / cold_child)))
         elif hash_tree(cold_dir / cold_child, pbar)[0] == cold_index[cold_child]:
             changes.append(Removed(cold_child, cold_index[cold_child]))
         else:
@@ -180,24 +180,19 @@ def sync(args: argparse.Namespace) -> None:
 
     :param args: must have attrs hot_dir:str and cold_dir: str
     """
-    hot_dir, cold_dir = Path(args.hot_dir), Path(args.cold_dir)
+    hot_dir, cold_dir = Path(args.hot_dir).absolute(), Path(args.cold_dir).absolute()
     assert hot_dir.is_dir(), "hot_dir not found!"
     assert cold_dir.is_dir(), "cold_dir not found!"
 
     index = Index(cold_dir)
 
-    # Set up progress bar
-    file_count = 0
-    for _, dirs, files in os.walk(hot_dir):
-        file_count += len(dirs) + len(files)
-    for _, dirs, files in os.walk(cold_dir):
-        file_count += len(dirs) + len(files)
+    # Set up progress bar — one walk per side, size comes from Entry directly
     total = 0
-    with tqdm(total=file_count, unit_scale=True, desc="Calculating data size") as pbar:
-        for file in walk(hot_dir, pbar):
-            total += file.stat().st_size
-        for file in walk(cold_dir, pbar):
-            total += file.stat().st_size
+    with tqdm(unit_scale=True, desc="Calculating data size") as pbar:
+        for side in (hot_dir, cold_dir):
+            for entry in walk(side):
+                total += entry.size
+                pbar.update()
     with tqdm(total=total, unit="B", unit_scale=True, desc="Detecting changes") as pbar:
         # Find all changes required
         changes = walk_trees(PurePath(), index, hot_dir, cold_dir, pbar)
