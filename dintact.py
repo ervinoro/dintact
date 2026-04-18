@@ -42,6 +42,8 @@ def check(args: argparse.Namespace) -> None:
         # Secondly, check that the index is complete
         for file in walk(cold_dir):
             rel_path: PurePath = file.relative_to(cold_dir)
+            if rel_path == PurePath(Index.FILENAME):
+                continue
             if rel_path not in index:
                 print(f"File missing from index: '{rel_path}'.", file=sys.stderr)
                 fail_count += 1
