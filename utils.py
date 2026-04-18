@@ -2,13 +2,13 @@ import itertools
 import os
 import shutil
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Generator, Optional, Tuple, Union
+from typing import Generator, Iterator, Tuple, Union
 
 import xxhash
 from tqdm import tqdm
 
-from DirEntryPath import DirEntryPath
 from index import Index
 
 # noinspection PyShadowingBuiltins
@@ -17,26 +17,64 @@ print = tqdm.write
 CHUNK_SIZE: int = 4096
 
 
-def is_relevant(path: Path) -> bool:
-    if not (path.is_file() or any(path.iterdir())):
-        return False
-    return True
+@dataclass(frozen=True, slots=True)
+class Entry:
+    """One filesystem entry as reported by os.scandir.
+
+    path: joined with the scandir root; absolute iff the root was absolute.
+    is_dir / is_file: follow symlinks (matches pre-refactor walk behavior).
+    size: st_size for files; 0 for directories and non-file entries.
+
+    Broken symlinks and exotic entries (sockets, FIFOs, ...) surface with
+    both is_dir=False and is_file=False. Callers filter or skip them.
+    """
+    path: Path
+    is_dir: bool
+    is_file: bool
+    size: int
 
 
-def walk(path: Path, pbar: Optional[tqdm] = None) -> Generator[Path, None, None]:
-    if pbar:
-        pbar.update()
-    if path.is_file():
-        yield path
-    elif path.is_dir():
-        children = list(os.scandir(path))
-        if not children:
-            return
-        for child in children:
-            for grandchild_path in walk(DirEntryPath(child), pbar):
-                yield grandchild_path
-    else:  # pragma: no cover
-        raise ValueError(f"Unknown thing {dir}")
+def list_dir(root: Path) -> Iterator[Entry]:
+    """One directory level, as Entries.
+
+    On Windows, DirEntry.is_dir/is_file/stat read from the FindNextFile
+    cache — zero per-entry syscalls. On Linux/macOS, one stat per file
+    (unavoidable for size; d_type doesn't include it).
+    """
+    with os.scandir(root) as scan:
+        for e in scan:
+            is_dir = e.is_dir()
+            is_file = e.is_file()
+            size = e.stat().st_size if is_file else 0
+            yield Entry(Path(e.path), is_dir=is_dir, is_file=is_file, size=size)
+
+
+def walk(root: Path) -> Iterator[Entry]:
+    """Recursive file Entries under root.
+
+    Non-file, non-dir entries (broken symlinks, sockets, ...) are skipped.
+    The pre-refactor walk raised ValueError on those; skipping is friendlier
+    and matches os.walk's default.
+    """
+    if root.is_file():
+        # Support walk(file) for callers like cp(file, ...) and
+        # hash_tree(file). Single-entry path, one stat.
+        st = root.stat()
+        yield Entry(root, is_dir=False, is_file=True, size=st.st_size)
+        return
+    for entry in list_dir(root):
+        if entry.is_file:
+            yield entry
+        elif entry.is_dir:
+            yield from walk(entry.path)
+
+
+def is_relevant(entry: Entry) -> bool:
+    if entry.is_file:
+        return True
+    if entry.is_dir:
+        return any(entry.path.iterdir())  # empty dir → filter out
+    return False  # broken symlink, socket, etc.
 
 
 def slurp(filename: Path, pbar: tqdm, chunk_size: int = CHUNK_SIZE) -> Generator[bytes, None, None]:
@@ -79,10 +117,9 @@ def hash_tree(path: Path, pbar: tqdm) -> Tuple[Union[Index, str], int]:
     if path.is_dir():
         i = Index()
         size = 0
-        for f in path.rglob("*"):
-            if f.is_file():
-                i[f.relative_to(path)] = hash_file(f, pbar)
-                size += f.stat().st_size
+        for entry in walk(path):
+            i[entry.path.relative_to(path)] = hash_file(entry.path, pbar)
+            size += entry.size
         return i, size
     elif path.is_file():
         return hash_file(path, pbar), path.stat().st_size
@@ -93,11 +130,11 @@ def hash_tree(path: Path, pbar: tqdm) -> Tuple[Union[Index, str], int]:
 def cp(source: Path, target: Path, pbar: tqdm):
     assert os.path.exists(source), "can't copy, doesn't exist (internal error)"
     assert not os.path.exists(target), "remove explicitly first (internal error)"
-    for src_f in walk(source):
-        dst_f = target / src_f.relative_to(source)
+    for entry in walk(source):
+        dst_f = target / entry.path.relative_to(source)
         dst_f.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src_f, dst_f)
-        pbar.update(src_f.stat().st_size)
+        shutil.copyfile(entry.path, dst_f)
+        pbar.update(entry.size)
 
 
 def rm(target: os.PathLike):

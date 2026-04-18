@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path, PurePath
 from unittest import mock
@@ -51,3 +52,80 @@ class TestWalkTrees(unittest.TestCase):
             Moved(PurePath('Moved2'), Index(),
                   Removed(PurePath('Moved1'), Index())),
         ], key=repr), sorted(changes, key=repr))
+
+
+class TestCollisions(unittest.TestCase):
+    """Type-collision cases between filesystem and index.
+
+    These pin the invariant that walk_trees must refuse to produce changes
+    when hot, cold, or the index disagree about whether a name is a file or
+    a directory — a collision silently classified as a regular change is a
+    data-loss hazard (apply() could rm a directory expecting a file, or
+    cp over a directory expecting a file).
+    """
+
+    def _setup(self, tmp: Path):
+        hot = tmp / 'hot'
+        cold = tmp / 'cold'
+        hot.mkdir()
+        cold.mkdir()
+        return hot, cold
+
+    def test_compare_dirs_raises_on_fs_file_vs_fs_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hot, cold = self._setup(Path(tmp))
+            (hot / 'x').write_bytes(b'file-on-hot')
+            (cold / 'x').mkdir()
+            (cold / 'x' / 'inner.txt').write_bytes(b'inner')
+            index = Index()
+            with self.assertRaises(NotImplementedError):
+                walk_trees(PurePath(), index, hot, cold, mock.MagicMock())
+
+    def test_compare_dirs_raises_when_index_is_index_but_fs_is_file(self):
+        # C3 added the symmetric isinstance check in the matched-child branch
+        # of _compare_dirs. Pre-C3, this scenario silently returned
+        # ModifiedCopied, rewriting the index with a file hash and discarding
+        # the sub-tree record.
+        with tempfile.TemporaryDirectory() as tmp:
+            hot, cold = self._setup(Path(tmp))
+            (hot / 'x').write_bytes(b'same')
+            (cold / 'x').write_bytes(b'same')
+            index = Index()
+            sub = Index()
+            sub[PurePath('inner.txt')] = 'deadbeef'
+            index[PurePath('x')] = sub
+            with self.assertRaises(NotImplementedError):
+                walk_trees(PurePath(), index, hot, cold, mock.MagicMock())
+
+    def test_compare_dirs_raises_when_index_is_hash_but_fs_is_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hot, cold = self._setup(Path(tmp))
+            (hot / 'x').mkdir()
+            (hot / 'x' / 'a.txt').write_bytes(b'a')
+            (cold / 'x').mkdir()
+            (cold / 'x' / 'a.txt').write_bytes(b'a')
+            index = Index()
+            index[PurePath('x')] = 'deadbeef'
+            with self.assertRaises(NotImplementedError):
+                walk_trees(PurePath(), index, hot, cold, mock.MagicMock())
+
+
+class TestEmptyDirs(unittest.TestCase):
+    def test_compare_dirs_ignores_empty_dirs(self):
+        # An empty directory on either side produces no change — is_relevant
+        # filters it out before _compare_dirs sees it.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            hot = tmp / 'hot'
+            cold = tmp / 'cold'
+            hot.mkdir()
+            cold.mkdir()
+            (hot / 'empty_only_in_hot').mkdir()
+            (cold / 'empty_only_in_cold').mkdir()
+            index = Index()
+            changes = walk_trees(PurePath(), index, hot, cold, mock.MagicMock())
+            self.assertEqual([], changes)
+
+
+if __name__ == "__main__":
+    unittest.main()
