@@ -30,22 +30,31 @@ def check(args: argparse.Namespace) -> None:
     index = Index(cold_dir)
     fail_count = 0
 
-    # Set up progress bar
-    total = sum([(cold_dir / p).stat().st_size if (cold_dir / p).exists() else 0 for p in index.keys()])
+    # Single scandir-walk of cold_dir yields both the progress-bar total
+    # (sum of file sizes) and the set of present files (for extras-detection
+    # and missing-from-disk detection).
+    index_filename = PurePath(Index.FILENAME)
+    on_disk: dict[PurePath, Entry] = {}
+    total = 0
+    for entry in walk(cold_dir):
+        rel = PurePath(entry.path.relative_to(cold_dir))
+        if rel == index_filename:
+            continue
+        on_disk[rel] = entry
+        total += entry.size
+
     with tqdm(total=total, unit="B", unit_scale=True) as pbar:
-        # Firstly, check that the index is correct
         for p, h in index.items():
-            if h != hash_file(cold_dir / p, pbar):
+            if p not in on_disk:
+                print(f"File missing from disk: '{p}'.", file=sys.stderr)
+                fail_count += 1
+                continue
+            if h != hash_file(on_disk[p].path, pbar):
                 print(f"Verification failed: '{p}'.", file=sys.stderr)
                 fail_count += 1
-        # Secondly, check that the index is complete
-        for entry in walk(cold_dir):
-            rel_path: PurePath = entry.path.relative_to(cold_dir)
-            if rel_path == PurePath(Index.FILENAME):
-                continue
-            if rel_path not in index:
-                print(f"File missing from index: '{rel_path}'.", file=sys.stderr)
-                fail_count += 1
+        for rel in on_disk.keys() - index.keys():
+            print(f"File missing from index: '{rel}'.", file=sys.stderr)
+            fail_count += 1
 
     if fail_count == 0:
         print("OK: Data is intact!")

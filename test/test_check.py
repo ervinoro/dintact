@@ -70,14 +70,11 @@ class TestCheck(TestCase):
             self.assertIn("FAIL", out)
 
     def test_check_reports_file_missing_from_disk(self):
-        # Pre-C4 assertion: "Unable to open" lands on stderr via slurp().
-        # C4 flips this to an explicit "File missing from disk: '...'" line.
         with tempfile.TemporaryDirectory() as tmp:
             cold = Path(tmp)
             _write_index(cold, {'gone.txt': _xxh(b'x')})
             out, err = _run_check(cold)
-            self.assertIn("Unable to open", err)
-            self.assertIn("gone.txt", err)
+            self.assertIn("File missing from disk: 'gone.txt'", err)
             self.assertIn("FAIL", out)
 
 
