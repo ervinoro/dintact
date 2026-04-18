@@ -81,12 +81,11 @@ class TestCollisions(unittest.TestCase):
             with self.assertRaises(NotImplementedError):
                 walk_trees(PurePath(), index, hot, cold, mock.MagicMock())
 
-    @unittest.expectedFailure
     def test_compare_dirs_raises_when_index_is_index_but_fs_is_file(self):
-        # Un-marked in C3, which adds the symmetric isinstance check in the
-        # matched-child branch of _compare_dirs. On current code, this
-        # scenario silently returns ModifiedCopied, rewriting the index
-        # with a file hash and discarding the sub-tree record.
+        # C3 added the symmetric isinstance check in the matched-child branch
+        # of _compare_dirs. Pre-C3, this scenario silently returned
+        # ModifiedCopied, rewriting the index with a file hash and discarding
+        # the sub-tree record.
         with tempfile.TemporaryDirectory() as tmp:
             hot, cold = self._setup(Path(tmp))
             (hot / 'x').write_bytes(b'same')

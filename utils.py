@@ -69,12 +69,12 @@ def walk(root: Path) -> Iterator[Entry]:
             yield from walk(entry.path)
 
 
-def is_relevant(path: Path) -> bool:
-    # C3 flips this to take Entry; keeping the Path signature here because
-    # _compare_dirs still uses iterdir() at the C2 checkpoint.
-    if not (path.is_file() or any(path.iterdir())):
-        return False
-    return True
+def is_relevant(entry: Entry) -> bool:
+    if entry.is_file:
+        return True
+    if entry.is_dir:
+        return any(entry.path.iterdir())  # empty dir → filter out
+    return False  # broken symlink, socket, etc.
 
 
 def slurp(filename: Path, pbar: tqdm, chunk_size: int = CHUNK_SIZE) -> Generator[bytes, None, None]:
